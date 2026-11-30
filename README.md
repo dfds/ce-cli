@@ -12,6 +12,14 @@ Currently, the only supported resources are AWS-related, and each command theref
 
 Use the `--help` argument to get help for the current command scope, e.g. `ce aws --help`, `ce aws create-predefined-iam-role --help`.
 
+## Building
+
+Go 1.27.4 or newer is required. Run `go build ./...` and `go test ./...` to build and test. `sh ./build.sh` regenerates the embedded login assets and builds binaries for the supported platforms.
+
+## Token login
+
+`ce token` uses the registered redirect URI `http://localhost:4200/login` and listens only on `127.0.0.1:4200`. The app registration must allow that redirect URI, and localhost must resolve to IPv4 loopback; an IPv6-only localhost cannot reach the listener. Custom registrations supplied with `--app-id` need the same redirect configuration.
+
 ## AWS features
 
 All the AWS commands currently the AWS Organization, and attempts to assume the organization role in each account, thus requires admin rights to the billing account. It uses the AWS SDK's default credential search order.

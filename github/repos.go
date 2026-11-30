@@ -3,7 +3,7 @@ package github
 import (
 	"context"
 	"fmt"
-	"github.com/google/go-github/v47/github"
+	"github.com/google/go-github/v88/github"
 	"github.com/spf13/cobra"
 	"go.dfds.cloud/utils/config"
 	"golang.org/x/oauth2"
@@ -22,7 +22,10 @@ func FixRepoPermissionsCmd(cmd *cobra.Command, args []string) {
 		&oauth2.Token{AccessToken: token},
 	)
 	tc := oauth2.NewClient(ctx, ts)
-	client := github.NewClient(tc)
+	client, err := github.NewClient(github.WithHTTPClient(tc))
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	var allRepos []*github.Repository
 	opt := &github.RepositoryListByOrgOptions{

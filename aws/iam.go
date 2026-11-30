@@ -889,13 +889,13 @@ func CreateOpenIDConnectProvider(client *iam.Client, url string, tags []types.Ta
 	return err
 }
 
+func oidcProviderArn(accountID, url string) string {
+	return fmt.Sprintf("arn:aws:iam::%s:oidc-provider/%s", accountID, strings.TrimPrefix(url, "https://"))
+}
+
 func DeleteOpenIDConnectProvider(client *iam.Client, accountID string, url string) error {
 
-	// strip the https header
-	trimmedUrl := strings.TrimLeft(url, "https://")
-
-	// construct the arn
-	providerArn := fmt.Sprintf("arn:aws:iam::%s:oidc-provider/%s", accountID, trimmedUrl)
+	providerArn := oidcProviderArn(accountID, url)
 
 	// build input for creation
 	var input *iam.DeleteOpenIDConnectProviderInput = &iam.DeleteOpenIDConnectProviderInput{
@@ -920,11 +920,7 @@ func TagOpenIDConnectProvider(client *iam.Client, providerArn string, tags []typ
 
 func UpdateOpenIDConnectProviderThumbprint(client *iam.Client, accountID string, url string) error {
 
-	// strip the https header
-	trimmedUrl := strings.TrimLeft(url, "https://")
-
-	// construct the arn
-	providerArn := fmt.Sprintf("arn:aws:iam::%s:oidc-provider/%s", accountID, trimmedUrl)
+	providerArn := oidcProviderArn(accountID, url)
 
 	// split the provided URL into component parts
 	urlParts := strings.Split(url, "/")

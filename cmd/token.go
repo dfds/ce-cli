@@ -2,24 +2,29 @@ package cmd
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"fmt"
+	"html/template"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
 	rice "github.com/GeertJohan/go.rice"
 	"github.com/pkg/browser"
 	"github.com/spf13/cobra"
-	"html/template"
-	"log"
-	"net/http"
-	"net/url"
-	"os"
-	"strings"
-	"time"
 )
 
 var tokenCmd = &cobra.Command{
 	Use:   "token",
 	Short: "Retrieve token for authenticating",
-	Run: func(cmd *cobra.Command, args []string) {
-		tokenCmdFunc(cmd, args)
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return tokenCmdFunc(cmd, args)
 	},
 }
 
@@ -33,9 +38,7 @@ func tokenInit() {
 
 const defaultTenant = "73a99466-ad05-4221-9f90-e7142aa2f6c1"
 
-var IS_PIPED = false
-
-func tokenCmdFunc(cmd *cobra.Command, args []string) {
+func tokenCmdFunc(cmd *cobra.Command, args []string) error {
 	options := initTokenOptions()
 
 	appInput, _ := cmd.Flags().GetString("app")
@@ -43,7 +46,9 @@ func tokenCmdFunc(cmd *cobra.Command, args []string) {
 	scopeInput, _ := cmd.Flags().GetString("scope")
 	appIdInput, _ := cmd.Flags().GetString("app-id")
 	isPiped, err := cmd.Flags().GetBool("pipe")
-	IS_PIPED = isPiped
+	if err != nil {
+		return err
+	}
 
 	if tenantInput == "" {
 		tenantInput = defaultTenant
@@ -54,31 +59,45 @@ func tokenCmdFunc(cmd *cobra.Command, args []string) {
 		appIdInput = val.AppId
 	} else {
 		if appInput != "" {
-			fmt.Println("--app value doesn't exist")
-			os.Exit(1)
+			return fmt.Errorf("--app value doesn't exist")
 		}
 	}
 
 	if appIdInput == "" || scopeInput == "" {
-		fmt.Println("Missing configuration. Make sure --app-id & --scope is specified if not using --app.")
-		os.Exit(1)
+		return fmt.Errorf("missing configuration: make sure --app-id and --scope are specified if not using --app")
 	}
 
 	urlParsed, err := url.Parse(fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/authorize", tenantInput))
 	if err != nil {
-		log.Fatal(err)
+		return err
+	}
+	state, err := randomToken()
+	if err != nil {
+		return fmt.Errorf("generate OAuth state: %w", err)
+	}
+	nonce, err := randomToken()
+	if err != nil {
+		return fmt.Errorf("generate OAuth nonce: %w", err)
 	}
 
 	values := urlParsed.Query()
 	values.Set("client_id", appIdInput)
 	values.Set("response_type", "token")
 	values.Set("scope", scopeInput)
-	values.Set("nonce", "12345")
+	values.Set("nonce", nonce)
+	values.Set("state", state)
 	values.Set("redirect_uri", "http://localhost:4200/login")
 	urlParsed.RawQuery = values.Encode()
 
-	browser.OpenURL(urlParsed.String())
-	responseServer()
+	return responseServer(urlParsed.String(), state, isPiped)
+}
+
+func randomToken() (string, error) {
+	var token [16]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(token[:]), nil
 }
 
 type tokenOptions struct {
@@ -97,47 +116,94 @@ func initTokenOptions() map[string]tokenOptions {
 	return options
 }
 
-func responseServer() {
-	http.HandleFunc("/", serveFile)
-	http.HandleFunc("/success", successHandler)
-	http.ListenAndServe(":4200", nil)
+func responseServer(authURL, state string, isPiped bool) error {
+	listener, err := net.Listen("tcp4", "127.0.0.1:4200")
+	if err != nil {
+		return fmt.Errorf("listen for login callback: %w", err)
+	}
+	defer listener.Close()
+
+	tokens := make(chan string, 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", serveFile)
+	mux.HandleFunc("/success", successHandler(state, tokens))
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	serverErrors := make(chan error, 1)
+	go func() { serverErrors <- server.Serve(listener) }()
+
+	if err := browser.OpenURL(authURL); err != nil {
+		server.Close()
+		return fmt.Errorf("open browser: %w", err)
+	}
+
+	select {
+	case token := <-tokens:
+		time.Sleep(time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := server.Shutdown(ctx); err != nil {
+			return fmt.Errorf("shut down login server: %w", err)
+		}
+		if isPiped {
+			fmt.Print(token)
+		}
+		return nil
+	case err := <-serverErrors:
+		return fmt.Errorf("serve login callback: %w", err)
+	}
 }
 
-func successHandler(resp http.ResponseWriter, req *http.Request) {
-	box := rice.MustFindBox("token")
-	httpBox := box.HTTPBox()
-	templateData, err := httpBox.Bytes("success.html")
-	if err != nil {
-		log.Fatal(err)
+func successHandler(expectedState string, tokens chan<- string) http.HandlerFunc {
+	return func(resp http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
+			http.Error(resp, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		req.Body = http.MaxBytesReader(resp, req.Body, 1<<20)
+		if err := req.ParseForm(); err != nil {
+			http.Error(resp, "invalid form", http.StatusBadRequest)
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(req.PostForm.Get("state")), []byte(expectedState)) != 1 {
+			http.Error(resp, "invalid state parameter", http.StatusBadRequest)
+			return
+		}
+		token := req.PostForm.Get("token")
+		if token == "" {
+			http.Error(resp, "missing token", http.StatusBadRequest)
+			return
+		}
+
+		box := rice.MustFindBox("token")
+		templateData, err := box.HTTPBox().Bytes("success.html")
+		if err != nil {
+			log.Printf("read login success template: %v", err)
+			http.Error(resp, "internal server error", http.StatusInternalServerError)
+			return
+		}
+		templateParsed, err := template.New("gen").Parse(string(templateData))
+		if err != nil {
+			log.Printf("parse login success template: %v", err)
+			http.Error(resp, "internal server error", http.StatusInternalServerError)
+			return
+		}
+		var body bytes.Buffer
+		if err := templateParsed.Execute(&body, templateVars{Token: token}); err != nil {
+			log.Printf("render login success template: %v", err)
+			http.Error(resp, "internal server error", http.StatusInternalServerError)
+			return
+		}
+		resp.Header().Set("Content-Type", "text/html; charset=utf-8")
+		resp.Header().Set("Cache-Control", "no-store")
+		if _, err := resp.Write(body.Bytes()); err != nil {
+			log.Printf("write login success response: %v", err)
+			return
+		}
+		select {
+		case tokens <- token:
+		default:
+		}
 	}
-
-	err = req.ParseForm()
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	templateContainer := template.New("gen")
-	templateParsed, err := templateContainer.Parse(string(templateData))
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	var body bytes.Buffer
-	templateParsed.Execute(&body, templateVars{
-		Token: req.Form.Get("token"),
-	})
-
-	resp.WriteHeader(200)
-	resp.Write(body.Bytes())
-
-	if IS_PIPED {
-		fmt.Print(req.Form.Get("token"))
-	}
-
-	go func() {
-		time.Sleep(time.Second * 1)
-		os.Exit(0)
-	}()
 }
 
 func serveFile(resp http.ResponseWriter, req *http.Request) {
@@ -145,17 +211,22 @@ func serveFile(resp http.ResponseWriter, req *http.Request) {
 	httpBox := box.HTTPBox()
 	path, _ := strings.CutPrefix(req.URL.Path, "/")
 
-	// Silly, but can't be bothered to add anything more sophisticated given the volume.
-	if path == "login" {
-		path = "login.html"
+	var safePath string
+	switch path {
+	case "login":
+		safePath = "login.html"
+	default:
+		resp.WriteHeader(400)
+		return
 	}
 
-	buf, err := httpBox.Bytes(path)
+	buf, err := httpBox.Bytes(safePath)
 	if err != nil {
 		resp.WriteHeader(400)
 		return
 	}
 
+	resp.Header().Set("Content-Type", "text/html; charset=utf-8")
 	resp.WriteHeader(200)
 	resp.Write(buf)
 }

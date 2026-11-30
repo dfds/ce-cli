@@ -2,7 +2,7 @@ package util
 
 import (
 	"bytes"
-	"crypto/sha1"
+	"crypto/sha256"
 	"crypto/tls"
 	"fmt"
 )
@@ -26,8 +26,8 @@ func GetCertificateSHAThumbprint(server *string, port uint) []string {
 	// get last certificate
 	cert := allCert[len(allCert)-1]
 
-	// get the sha1 fingerprint
-	fingerprint := sha1.Sum(cert.Raw)
+	// get the sha256 fingerprint
+	fingerprint := sha256.Sum256(cert.Raw)
 
 	// build fingerprint into a string
 	var buf bytes.Buffer
