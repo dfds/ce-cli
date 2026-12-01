@@ -212,9 +212,16 @@ func serveFile(resp http.ResponseWriter, req *http.Request) {
 	path, _ := strings.CutPrefix(req.URL.Path, "/")
 
 	var safePath string
+	contentType := "text/html; charset=utf-8"
 	switch path {
 	case "login":
 		safePath = "login.html"
+	case "funcs.js":
+		safePath = "funcs.js"
+		contentType = "text/javascript; charset=utf-8"
+	case "style.css":
+		safePath = "style.css"
+		contentType = "text/css; charset=utf-8"
 	default:
 		resp.WriteHeader(400)
 		return
@@ -226,7 +233,7 @@ func serveFile(resp http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	resp.Header().Set("Content-Type", "text/html; charset=utf-8")
+	resp.Header().Set("Content-Type", contentType)
 	resp.WriteHeader(200)
 	resp.Write(buf)
 }

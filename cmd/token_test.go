@@ -61,3 +61,37 @@ func TestSuccessHandler(t *testing.T) {
 		})
 	}
 }
+
+func TestServeFile(t *testing.T) {
+	tests := []struct {
+		path        string
+		contentType string
+	}{
+		{"/login", "text/html; charset=utf-8"},
+		{"/funcs.js", "text/javascript; charset=utf-8"},
+		{"/style.css", "text/css; charset=utf-8"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
+			resp := httptest.NewRecorder()
+			serveFile(resp, req)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("got status %d, want %d", resp.Code, http.StatusOK)
+			}
+			if got := resp.Header().Get("Content-Type"); got != tt.contentType {
+				t.Fatalf("got content type %q, want %q", got, tt.contentType)
+			}
+			if resp.Body.Len() == 0 {
+				t.Fatal("expected embedded asset content")
+			}
+		})
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/unexpected.js", nil)
+	resp := httptest.NewRecorder()
+	serveFile(resp, req)
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("got status %d for unrecognized asset, want %d", resp.Code, http.StatusBadRequest)
+	}
+}
