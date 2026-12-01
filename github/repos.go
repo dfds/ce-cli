@@ -3,12 +3,13 @@ package github
 import (
 	"context"
 	"fmt"
-	"github.com/google/go-github/v47/github"
+	"log"
+	"os"
+
+	"github.com/google/go-github/v93/github"
 	"github.com/spf13/cobra"
 	"go.dfds.cloud/utils/config"
 	"golang.org/x/oauth2"
-	"log"
-	"os"
 )
 
 func FixRepoPermissionsCmd(cmd *cobra.Command, args []string) {
@@ -22,7 +23,10 @@ func FixRepoPermissionsCmd(cmd *cobra.Command, args []string) {
 		&oauth2.Token{AccessToken: token},
 	)
 	tc := oauth2.NewClient(ctx, ts)
-	client := github.NewClient(tc)
+	client, err := github.NewClient(github.WithHTTPClient(tc))
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	var allRepos []*github.Repository
 	opt := &github.RepositoryListByOrgOptions{
@@ -43,7 +47,7 @@ func FixRepoPermissionsCmd(cmd *cobra.Command, args []string) {
 
 	for _, repo := range allRepos {
 		fmt.Println(*repo.Name)
-		_, err := client.Teams.AddTeamRepoBySlug(ctx, "dfds", "cloud-engineering", "dfds", *repo.Name, &github.TeamAddTeamRepoOptions{Permission: "admin"})
+		_, err := client.Teams.AddTeamRepoBySlug(ctx, "dfds", "cloud-engineering", "dfds", *repo.Name, github.AddTeamRepoRequest{Permission: new("admin")})
 		if err != nil {
 			log.Fatal(err)
 		}
